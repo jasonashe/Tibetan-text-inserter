@@ -1,0 +1,4 @@
+# Runtime dependencies. For development use:  pip install -e ".[dev]"
+PyMuPDF>=1.23
+numpy>=1.24
+opencv-python-headless>=4.8
