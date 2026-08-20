@@ -1,18 +1,25 @@
-"""Flag line crops whose geometry looks wrong, and act on them.
+"""Decide what to do with line crops whose geometry looks wrong.
 
-Two lines of text that were printed close together can be merged into one crop
-by the projection profile; a speck of dirt can produce a crop with almost no
-ink in it.  Both show up as statistical outliers against the rest of the page,
-which is what this module detects.
+Two printed lines can still end up in one crop, and a speck of dirt can produce
+a crop with almost no ink in it.  Both show up as outliers against the rest of
+the page.
 
-The decision itself is the operator's:
+The previous version stopped and asked a human about every one of them.  That
+does not scale to a 300-page book, and most of the questions have an answer
+that can be read straight off the image:
 
-``keep``      use the crop as-is (the default, and what non-interactive runs do)
-``discard``   drop the crop entirely
-``split N``   cut the crop into N lines at the emptiest rows
+* a crop holding **two headline peaks** is two printed lines, so it is cut at
+  the profile minimum between them;
+* a crop with **almost no ink** is dirt, so it is dropped;
+* anything else is kept.
 
-Splitting looks for the row with the least ink near each expected boundary,
-so the cut lands in the gap between two lines rather than through a glyph.
+Counting headline peaks is what makes this safe to automate. Height alone is
+not evidence -- a line with many tall vowel signs is legitimately tall -- but a
+second headline means a second line of text, because in Tibetan every line has
+exactly one.
+
+A human is only consulted for crops that are flagged yet show no clear
+evidence either way, and only when ``--interactive`` is passed.
 """
 
 from __future__ import annotations
@@ -242,4 +249,56 @@ def parse_action(answer: str) -> dict | None:
         if len(tokens) > 1 and tokens[1].isdigit():
             parts = max(2, int(tokens[1]))
         return {"action": "split", "parts": parts}
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Automatic resolution
+# ---------------------------------------------------------------------------
+
+
+def count_headline_peaks(gray: np.ndarray, settings: Settings) -> int:
+    """How many text headlines a crop contains.
+
+    In Tibetan every line of text hangs from exactly one headline, so this is a
+    direct count of how many printed lines ended up in the crop.
+    """
+    from tibetan_text_inserter.detect import find_headline_peaks, smooth
+
+    ink = gray < settings.black_threshold
+    profile = smooth(ink.sum(axis=1).astype(float), settings.profile_smoothing)
+    if profile.size == 0 or profile.max() <= 0:
+        return 0
+    pitch = max(int(gray.shape[0] * 0.6), settings.line_pitch_min)
+    return len(find_headline_peaks(profile, pitch, settings))
+
+
+def decide_automatically(
+    metric: LineMetrics,
+    flags: OutlierFlags,
+    settings: Settings,
+    load_gray,
+) -> dict | None:
+    """Resolve a flagged crop from the image alone, or None if it is unclear.
+
+    Returning None means "no evidence either way" -- the caller keeps the line
+    and, when running interactively, may ask a human.
+    """
+    gray = load_gray(metric.path)
+    if gray is None:
+        return {"action": "keep", "why": "crop unreadable"}
+
+    ink_fraction = float((gray < settings.black_threshold).mean())
+    if ink_fraction < settings.min_ink_fraction:
+        return {"action": "discard", "why": f"only {ink_fraction * 100:.2f}% ink"}
+
+    peaks = count_headline_peaks(gray, settings)
+    if peaks >= 2:
+        return {"action": "split", "parts": peaks, "why": f"{peaks} headlines in one crop"}
+
+    if flags.height and peaks <= 1:
+        # Tall but a single headline: a line with tall vowel signs, not two
+        # lines. Keeping it is the correct call and needs no human.
+        return {"action": "keep", "why": "tall, but only one headline"}
+
     return None

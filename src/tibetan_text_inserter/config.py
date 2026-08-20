@@ -46,11 +46,37 @@ class Settings:
     artifact_width_limit: int = 10
     # Runs separated by less than this are merged into one line.
     max_char_gap: int = 100
-    # A solid horizontal rule at least this wide (as a fraction of the usable
-    # page width) is treated as the top border of the text frame: everything
-    # detected above it on that page is discarded as header material.
-    frame_rule_width_ratio: float = 0.4
-    frame_rule_min_width: int = 200
+
+    # --- Header rule ------------------------------------------------------
+    # The printed rule under the running head. Span is measured against the
+    # *usable* width (page minus margins). Fill -- inked columns as a fraction
+    # of the row's span -- is what separates the rule from a dense text
+    # headline, which tops out around 0.78.
+    frame_rule_width_ratio: float = 0.5
+    frame_rule_min_fill: float = 0.90
+    # Only look for the rule in the top part of the page.
+    frame_rule_search_fraction: float = 0.35
+    # Rows skipped below the rule before body text starts.
+    frame_rule_clearance: int = 5
+
+    # --- Headline peaks ---------------------------------------------------
+    # Rows are smoothed by this many samples before peaks are taken.
+    profile_smoothing: int = 5
+    # A headline must reach this fraction of the strongest row on the page.
+    headline_peak_ratio: float = 0.22
+    # Peaks closer together than this fraction of the line pitch are the same
+    # headline seen twice.
+    headline_min_separation: float = 0.6
+    # A gap wider than this many pitches means a headline was missed.
+    headline_gap_tolerance: float = 1.65
+    # A recovered peak must still carry this fraction of the peak threshold,
+    # so genuinely blank bands do not gain phantom lines.
+    headline_recovery_ratio: float = 0.35
+    # Bounds for the autocorrelation search for line pitch, and the fallback
+    # used when the profile is too short to estimate one.
+    line_pitch_min: int = 40
+    line_pitch_max: int = 400
+    line_pitch_default: int = 120
     # Extra pixels added to the right edge of each crop, so that the final
     # glyph's right-hand ornament is not clipped.
     crop_right_padding: int = 25
@@ -70,6 +96,16 @@ class Settings:
     outlier_multiplier: float = 2.0
     min_file_size_kb: float = 5.0
     height_outlier_multiplier: float = 1.7
+    # A crop with less ink than this is dirt rather than text.
+    min_ink_fraction: float = 0.01
+    # Resolve flagged crops from the image instead of asking a human.
+    auto_resolve_outliers: bool = True
+    # Only raise a line for review when this share of its stacks or fewer
+    # landed on exactly the ink they predict. A line where all but one stack
+    # placed perfectly does not need a human.
+    mismatch_review_threshold: float = 0.75
+    # Repair transcriptions whose line count exceeds the printed line count.
+    reconcile_transcriptions: bool = True
 
     # --- Behaviour --------------------------------------------------------
     # When false, the pipeline never calls input(); anomalies and mismatches

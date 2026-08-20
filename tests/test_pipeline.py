@@ -246,13 +246,39 @@ def test_reuse_lines_regenerates_a_stale_cache(configured):
 # --- report and text resolution -------------------------------------------
 
 
-def test_alignment_rate_with_no_lines():
-    assert RunReport().alignment_rate == 0.0
+def test_accuracy_with_no_lines():
+    assert RunReport().stack_accuracy == 0.0
+    assert RunReport().line_accuracy == 0.0
 
 
-def test_alignment_rate():
-    report = RunReport(strategy_a=3, strategy_b=1)
-    assert report.alignment_rate == 75.0
+def test_stack_accuracy():
+    report = RunReport(stacks_placed=4, stacks_exact=3)
+    assert report.stack_accuracy == 75.0
+
+
+def test_line_accuracy():
+    report = RunReport(lines_transcribed=4, lines_exact=2)
+    assert report.line_accuracy == 50.0
+
+
+def test_record_alignment_counts_exact_lines():
+    from tibetan_text_inserter.align import align_text
+
+    report = RunReport(lines_transcribed=1)
+    alignment = align_text("ཀཁ", [(0, 9), (20, 29)])
+    report.record_alignment(alignment, alignment.confidence)
+    assert report.stacks_placed == 2
+    assert report.stacks_exact == 2
+    assert report.lines_exact == 1
+
+
+def test_record_alignment_counts_unplaced_lines():
+    from tibetan_text_inserter.align import align_text
+
+    report = RunReport()
+    report.record_alignment(align_text("ཀ", []), 0.0)
+    assert report.lines_unplaced == 1
+    assert report.stacks_placed == 0
 
 
 def test_report_summary_mentions_the_output(tmp_path):

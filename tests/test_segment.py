@@ -7,7 +7,6 @@ from tibetan_text_inserter.segment import (
     analyse_line,
     binarize,
     deskew,
-    evaluate_alignment,
     find_headline_row,
     find_ink_segments,
     get_best_rotation_angle,
@@ -127,52 +126,13 @@ def test_coarse_search_agrees_with_exhaustive_on_a_clean_tilt():
     assert exhaustive == pytest.approx(coarse, abs=0.4)
 
 
-# --- alignment ------------------------------------------------------------
-
-
-def test_alignment_succeeds_when_counts_agree():
-    # ཀ and ཁ are one peak each -> two segments consume both stacks exactly.
-    alignment = evaluate_alignment("ཀཁ", [(0, 9), (20, 29)])
-    assert alignment.matched
-    assert alignment.positions == [("ཀ", 0, 9), ("ཁ", 20, 29)]
-
-
-def test_multi_peak_stack_consumes_several_segments():
-    # པ is a two-peak base, so it spans both segments as one stack.
-    alignment = evaluate_alignment("པ", [(0, 9), (20, 29)])
-    assert alignment.matched
-    assert alignment.positions == [("པ", 0, 29)]
-
-
-def test_alignment_fails_with_leftover_segments():
-    alignment = evaluate_alignment("ཀ", [(0, 9), (20, 29)])
-    assert not alignment.matched
-    assert alignment.expected_peaks == 1
-    assert alignment.observed_peaks == 2
-
-
-def test_alignment_fails_when_segments_run_out():
-    alignment = evaluate_alignment("ཀཁག", [(0, 9)])
-    assert not alignment.matched
-
-
-def test_alignment_of_empty_text_against_ink_fails():
-    assert not evaluate_alignment("", [(0, 9)]).matched
-
-
-def test_alignment_of_empty_text_against_no_ink_succeeds():
-    assert evaluate_alignment("", []).matched
-
-
-def test_alignment_summary_reports_both_counts():
-    summary = evaluate_alignment("ཀ", [(0, 9), (20, 29)]).summary()
-    assert "1" in summary and "2" in summary
+# --- analyse_line ---------------------------------------------------------
 
 
 def test_analyse_line_handles_a_missing_image(settings):
     alignment = analyse_line(None, "ཀཁ", settings)
+    assert alignment.placements == []
     assert not alignment.matched
-    assert alignment.positions == []
 
 
 def test_analyse_line_handles_an_empty_image(settings):
@@ -181,8 +141,9 @@ def test_analyse_line_handles_an_empty_image(settings):
 
 
 def test_analyse_line_end_to_end(settings):
-    """Three single-peak stacks over three ink marks should align."""
+    """Three single-peak stacks over three ink marks should align exactly."""
     image = make_line(marks=((10, 30), (50, 70), (90, 110)))
     alignment = analyse_line(image, "ཀཁག", settings)
     assert alignment.matched
-    assert [cluster for cluster, _, _ in alignment.positions] == ["ཀ", "ཁ", "ག"]
+    assert [p.cluster for p in alignment.placements] == ["ཀ", "ཁ", "ག"]
+    assert alignment.confidence == 1.0

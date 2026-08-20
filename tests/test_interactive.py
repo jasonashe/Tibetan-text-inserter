@@ -71,13 +71,16 @@ def interactive(tmp_path, odd_page_pdf) -> Settings:
         # Synthetic crops are only ~1.5 KB, so the real-world size threshold
         # would flag every one of them; the tall line is the intended outlier.
         min_file_size_kb=0.0,
+        # These tests are about the prompts, so the automatic rules that would
+        # normally answer for us are switched off.
+        auto_resolve_outliers=False,
     )
 
 
 def test_keeping_an_outlier_leaves_the_line_set_alone(interactive, answers):
     answers("k")
     report = run(interactive)
-    assert report.outliers_flagged == 1
+    assert report.outliers_resolved == 1
     assert report.lines_detected == 4
 
 
@@ -160,8 +163,7 @@ def test_mismatch_accept_records_a_fallback(interactive, answers):
         {f"page_1_line_{i}": "ཀཁགངཅ" for i in range(1, 5)},
     )
     answers("k", *["a"] * 4)
-    report = run(interactive)
+    run(interactive)
 
     state = ReviewState.load(interactive.review_state_file)
     assert all(d["action"] == "fallback" for d in state.mismatches.values())
-    assert report.strategy_b >= 1

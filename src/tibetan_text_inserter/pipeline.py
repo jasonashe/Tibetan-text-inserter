@@ -37,11 +37,13 @@ from tibetan_text_inserter.insert import (
 )
 from tibetan_text_inserter.outliers import (
     apply_decisions,
+    decide_automatically,
     describe,
     flag_outliers,
     measure_lines,
     parse_action,
 )
+from tibetan_text_inserter.reconcile import detected_counts, reconcile_pages
 from tibetan_text_inserter.review import QuitReview, ReviewState, open_image, prompt
 from tibetan_text_inserter.segment import analyse_line
 from tibetan_text_inserter.transcriptions import line_key, load_transcriptions
@@ -56,30 +58,66 @@ class RunReport:
     pages: int = 0
     lines_detected: int = 0
     lines_transcribed: int = 0
-    strategy_a: int = 0
-    strategy_b: int = 0
+    #: Lines where every stack landed on exactly the ink it predicts.
+    lines_exact: int = 0
+    #: Lines where no stack could be located at all.
+    lines_unplaced: int = 0
+    #: Individual Tibetan stacks placed, and how many of those were exact.
+    stacks_placed: int = 0
+    stacks_exact: int = 0
     missing_images: int = 0
-    outliers_flagged: int = 0
+    outliers_resolved: int = 0
+    lines_split: int = 0
+    lines_dropped: int = 0
+    transcript_lines_merged: int = 0
     search_layer_chars: int = 0
     output_path: Path | None = None
 
+    def record_alignment(self, alignment, confidence: float) -> None:
+        """Fold one line's outcome into the totals."""
+        if not alignment.placements:
+            self.lines_unplaced += 1
+            return
+        self.stacks_placed += len(alignment.placements)
+        self.stacks_exact += alignment.exact_count
+        if confidence >= 1.0:
+            self.lines_exact += 1
+
     @property
-    def alignment_rate(self) -> float:
-        placed = self.strategy_a + self.strategy_b
-        return (self.strategy_a / placed * 100.0) if placed else 0.0
+    def stack_accuracy(self) -> float:
+        """Share of stacks placed on exactly the ink they predict."""
+        if not self.stacks_placed:
+            return 0.0
+        return self.stacks_exact / self.stacks_placed * 100.0
+
+    @property
+    def line_accuracy(self) -> float:
+        """Share of transcribed lines placed perfectly end to end."""
+        if not self.lines_transcribed:
+            return 0.0
+        return self.lines_exact / self.lines_transcribed * 100.0
 
     def summary(self) -> str:
         lines = [
             f"Pages processed       : {self.pages}",
             f"Lines detected        : {self.lines_detected}",
             f"Lines transcribed     : {self.lines_transcribed}",
-            f"  precise placement   : {self.strategy_a} ({self.alignment_rate:.1f}%)",
-            f"  stretched fallback  : {self.strategy_b}",
+            f"Stacks placed         : {self.stacks_placed}",
+            f"  exactly on their ink: {self.stacks_exact} ({self.stack_accuracy:.1f}%)",
+            f"Lines fully exact     : {self.lines_exact} ({self.line_accuracy:.1f}%)",
         ]
+        if self.lines_unplaced:
+            lines.append(f"Lines not placed      : {self.lines_unplaced}")
         if self.missing_images:
             lines.append(f"Missing line crops    : {self.missing_images}")
-        if self.outliers_flagged:
-            lines.append(f"Outliers flagged      : {self.outliers_flagged}")
+        if self.lines_split or self.lines_dropped:
+            lines.append(
+                f"Auto-resolved layout  : {self.lines_split} split, {self.lines_dropped} dropped"
+            )
+        if self.transcript_lines_merged:
+            lines.append(f"Transcript lines merged: {self.transcript_lines_merged}")
+        if self.outliers_resolved:
+            lines.append(f"Outliers reviewed     : {self.outliers_resolved}")
         if self.search_layer_chars:
             lines.append(f"Search layer          : {self.search_layer_chars} characters")
         if self.output_path:
@@ -127,57 +165,76 @@ def extract_lines(doc: fitz.Document, settings: Settings, report: RunReport) -> 
     return all_lines
 
 
-def review_outliers(
+def resolve_outliers(
     lines: Sequence[LineBox],
     settings: Settings,
     state: ReviewState,
     report: RunReport,
 ) -> list[LineBox]:
-    """Flag geometrically odd line crops and apply decisions about them."""
+    """Deal with geometrically odd line crops.
+
+    Most flagged crops are resolved from the image itself -- a crop with two
+    headlines is two printed lines and gets cut, a crop with almost no ink is
+    dirt and gets dropped.  A human is asked only about crops that are flagged
+    but show no clear evidence, and only when running interactively.
+    """
     metrics = measure_lines(lines, settings, read_gray)
     if not metrics:
         return list(lines)
 
     flagged = flag_outliers(metrics, settings)
-    report.outliers_flagged = len(flagged)
     if not flagged:
         log.info("No layout anomalies detected.")
         return list(lines)
 
-    log.info("Found %d line crops to inspect.", len(flagged))
+    log.info("Inspecting %d flagged line crop(s).", len(flagged))
     decisions: dict[str, dict] = dict(state.outliers)
 
     for index, (metric, flags) in enumerate(flagged, start=1):
         if metric.key in decisions:
             continue
-        if not settings.interactive:
-            # Keeping the line is the conservative default: a false positive
-            # then costs nothing, whereas discarding would lose real text.
-            log.info("[%s] %s -- keeping (non-interactive).", metric.key, ", ".join(flags.reasons()))
+
+        decision = (
+            decide_automatically(metric, flags, settings, read_gray)
+            if settings.auto_resolve_outliers
+            else None
+        )
+        if decision is not None:
+            log.info("[%s] %s -> %s", metric.key, decision.pop("why", ""), decision["action"])
+            decisions[metric.key] = decision
+            report.outliers_resolved += 1
             continue
 
-        print(f"\n--- Outlier {index} of {len(flagged)} ---")
+        if not settings.interactive:
+            log.info("[%s] %s -- keeping (no clear evidence).", metric.key, ", ".join(flags.reasons()))
+            continue
+
+        print(f"\n--- Flagged crop {index} of {len(flagged)} ---")
         print(describe(metric, flags, settings))
         open_image(metric.path)
-
         while True:
             answer = prompt("Action -> [k]eep, [d]iscard, [s]plit N, [q]uit: ")
             if answer is None or answer.lower() in ("q", "quit"):
                 raise QuitReview
-            decision = parse_action(answer)
-            if decision is None:
+            chosen = parse_action(answer)
+            if chosen is None:
                 print("Enter 'k', 'd', 's N', or 'q'.")
                 continue
-            decisions[metric.key] = decision
-            state.record_outlier(metric.key, decision)
+            decisions[metric.key] = chosen
+            state.record_outlier(metric.key, chosen)
+            report.outliers_resolved += 1
             break
 
-    if not any(d.get("action", "keep") != "keep" for d in decisions.values()):
+    changed = {k: v for k, v in decisions.items() if v.get("action", "keep") != "keep"}
+    if not changed:
         return list(lines)
+
+    report.lines_split += sum(1 for v in changed.values() if v["action"] == "split")
+    report.lines_dropped += sum(1 for v in changed.values() if v["action"] == "discard")
 
     updated = apply_decisions(metrics, decisions, read_gray, settings)
     _rewrite_crops(updated, settings)
-    log.info("Line set rebuilt: %d lines after review.", len(updated))
+    log.info("Line set rebuilt: %d lines after resolution.", len(updated))
     return updated
 
 
@@ -230,6 +287,13 @@ def inject_text(
         )
         return
 
+    if settings.reconcile_transcriptions:
+        outcome = reconcile_pages(transcriptions, detected_counts(lines))
+        transcriptions = outcome.transcriptions
+        report.transcript_lines_merged = outcome.merged
+        if outcome.note():
+            log.info("Reconciliation: %s", outcome.note())
+
     font = FontHandle.load(settings.font_path)
 
     for line in lines:
@@ -243,26 +307,24 @@ def inject_text(
         if image is None:
             report.missing_images += 1
 
-        alignment = analyse_line(image, text, settings)
+        alignment = analyse_line(image, text, settings, font.measure)
 
         reviewed = False
-        if not alignment.matched and image is not None and settings.interactive:
+        needs_review = alignment.confidence <= settings.mismatch_review_threshold
+        if needs_review and image is not None and settings.interactive:
             text, alignment, reviewed = _review_mismatch(
-                key, text, image, alignment, settings, state
+                key, text, image, alignment, settings, state, font.measure
             )
 
-        if alignment.matched:
+        if not needs_review:
             if settings.write_debug_images:
                 _write_debug_image(key, image, alignment, settings.debug_dir)
         elif image is not None and not reviewed:
             # Interactive review already wrote its own annotated crop.
             _write_debug_image(key, image, alignment, settings.mismatch_dir, suffix="_mismatch")
 
-        strategy = insert_line_text(doc[line.page_num], line, text, alignment, font, settings)
-        if strategy == "A":
-            report.strategy_a += 1
-        else:
-            report.strategy_b += 1
+        confidence = insert_line_text(doc[line.page_num], line, text, alignment, font, settings)
+        report.record_alignment(alignment, confidence)
 
     if settings.search_layer:
         report.search_layer_chars = insert_search_layer(
@@ -275,7 +337,8 @@ def inject_text(
         )
 
 
-def _review_mismatch(key, text, image, alignment, settings: Settings, state: ReviewState):
+def _review_mismatch(key, text, image, alignment, settings: Settings, state: ReviewState,
+                     measure_width=None):
     """Ask the operator about a line whose text does not match its ink.
 
     Returns ``(text, alignment, reviewed)``.  ``reviewed`` is True when this
@@ -307,7 +370,7 @@ def _review_mismatch(key, text, image, alignment, settings: Settings, state: Rev
             if corrected is None:
                 raise QuitReview
             state.record_mismatch(key, {"action": "edit", "new_text": corrected})
-            new_alignment = analyse_line(image, corrected, settings)
+            new_alignment = analyse_line(image, corrected, settings, measure_width)
             if new_alignment.matched:
                 print("    [ok] Aligned; using precise placement.")
             else:
@@ -356,7 +419,7 @@ def run(settings: Settings) -> RunReport:
             log.warning("No text lines detected; nothing to do.")
             return report
 
-        lines = review_outliers(lines, settings, state, report)
+        lines = resolve_outliers(lines, settings, state, report)
         report.lines_detected = len(lines)
 
         inject_text(doc, lines, settings, state, report)

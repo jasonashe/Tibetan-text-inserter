@@ -56,8 +56,16 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--output", type=Path, dest="output_pdf", help="Output PDF path.")
     run_parser.add_argument("--font", type=Path, dest="font_path", help="Tibetan TTF to embed.")
     run_parser.add_argument("--interactive", action="store_true", default=None,
-                            help="Prompt about anomalies and mismatches instead of "
-                                 "taking the default action.")
+                            help="Ask about flagged crops that the automatic rules "
+                                 "cannot resolve from the image.")
+    run_parser.add_argument("--no-auto-resolve", action="store_false", default=None,
+                            dest="auto_resolve_outliers",
+                            help="Do not resolve flagged crops from the image; keep "
+                                 "them, or ask when --interactive is set.")
+    run_parser.add_argument("--no-reconcile", action="store_false", default=None,
+                            dest="reconcile_transcriptions",
+                            help="Do not merge transcription lines that look like a "
+                                 "single printed line split in two.")
     run_parser.add_argument("--reuse-lines", action="store_true", default=None,
                             help="Reuse existing line crops instead of re-cropping.")
     run_parser.add_argument("--debug-images", action="store_true", default=None,
@@ -72,6 +80,10 @@ def build_parser() -> argparse.ArgumentParser:
                             help="'page' (default) keeps hits on the right page; "
                                  "'document' also matches across page breaks but "
                                  "reports every hit on page 1.")
+    run_parser.add_argument("--review-threshold", type=float, default=None,
+                            dest="mismatch_review_threshold",
+                            help="With --interactive, only ask about lines whose "
+                                 "alignment confidence is at or below this (default 0.75).")
     run_parser.add_argument("--deskew-coarse-step", type=float, default=None,
                             dest="deskew_coarse_step",
                             help="Enable the faster two-stage deskew search at this "
@@ -113,6 +125,7 @@ def _settings_from(args: argparse.Namespace) -> Settings:
         "target_pdf", "lines_dir", "edge_margin", "black_threshold", "render_scale",
         "transcriptions_file", "output_pdf", "font_path", "interactive", "reuse_lines",
         "write_debug_images", "search_layer", "search_layer_scope", "deskew_coarse_step",
+        "auto_resolve_outliers", "reconcile_transcriptions", "mismatch_review_threshold",
     }
     overrides = {k: v for k, v in vars(args).items() if k in known}
     return Settings().with_overrides(**overrides)
@@ -141,9 +154,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
 
     print(report.summary())
-    if report.strategy_b and report.alignment_rate < 50:
+    if report.stacks_placed and report.stack_accuracy < 80:
         print(
-            "\nnote: fewer than half the lines could be placed precisely. "
+            "\nnote: many stacks could not be placed on their own ink. "
             "Run 'tibetan-text-inserter check' -- a transcription offset by a "
             "page or a line is the usual cause."
         )
@@ -238,9 +251,11 @@ def cmd_check(args: argparse.Namespace) -> int:
     print(f"\n{len(pages) - mismatches}/{len(pages)} pages agree.")
     if mismatches:
         print(
-            "A constant delta on every page usually means the wrong --page-offset "
-            "when converting; a delta on isolated pages usually means two printed "
-            "lines were merged into one crop, which 'run --interactive' can split."
+            "A constant delta on every page means the wrong --page-offset when "
+            "converting, and must be fixed here.\n"
+            "A delta on isolated pages is usually repaired during 'run': a crop "
+            "holding two headlines is split, and a transcription line broken in "
+            "two is merged back."
         )
     return 0 if mismatches == 0 else 2
 

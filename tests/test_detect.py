@@ -68,15 +68,17 @@ def test_blank_page_yields_nothing(settings):
     assert detect_lines_in_page(np.full((600, 800), 255, np.uint8), settings, 0) == []
 
 
-def test_frame_rule_discards_everything_above_it(settings, make_page_fn):
+def test_frame_rule_discards_the_running_head(settings, make_page_fn):
     """A solid horizontal rule marks the top of the text block.
 
-    Lines found above it are running heads, and must be dropped.
+    The running head above it must not become a line of text.
     """
-    page = make_page_fn(line_rows=((150, 180), (250, 280), (400, 430)))
-    page[300:305, 110:690] = 0  # solid full-width rule between them
+    page = make_page_fn(height=900, line_rows=((150, 180), (400, 430), (520, 550), (640, 670)))
+    page[250:256, 110:690] = 0  # solid rule under the running head
     lines = detect_lines_in_page(page, settings, 0)
-    assert [(line.start_row, line.end_row) for line in lines] == [(400, 430)]
+    assert [(line.start_row, line.end_row) for line in lines] == [
+        (400, 430), (520, 550), (640, 670),
+    ]
 
 
 def test_narrow_speckle_is_filtered(settings, make_page_fn):

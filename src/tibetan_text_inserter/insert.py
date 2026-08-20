@@ -7,13 +7,11 @@ in ``pdftotext`` -- while remaining completely transparent over the scan.
 
 Two placement strategies:
 
-**Strategy A** positions each Tibetan stack over the ink it transcribes, using
-the segment boundaries found during alignment.  Selecting a word in a viewer
-then highlights the matching part of the image.
-
-**Strategy B** is the fallback when alignment failed.  The whole line is
-stretched across the line's bounding box.  Search still works; selection is
-only approximately positioned.
+Each Tibetan stack is drawn over the span
+:mod:`tibetan_text_inserter.align` assigned to it, so selecting a word in a
+viewer highlights the matching part of the image.  Stacks the aligner could
+not match exactly are interpolated between their placed neighbours rather than
+triggering a whole-line fallback.
 """
 
 from __future__ import annotations
@@ -24,9 +22,9 @@ from pathlib import Path
 
 import fitz
 
+from tibetan_text_inserter.align import Alignment
 from tibetan_text_inserter.config import Settings
 from tibetan_text_inserter.detect import LineBox
-from tibetan_text_inserter.segment import Alignment
 from tibetan_text_inserter.transcriptions import line_key
 
 log = logging.getLogger(__name__)
@@ -72,6 +70,10 @@ class FontHandle:
             return
         page.insert_font(fontname=self.key, fontfile=str(self.path))
         self._registered_pages.add(page.number)
+
+    def measure(self, text: str, fontsize: float = 100.0) -> float:
+        """Advance width of *text*, used as a weak hint by the aligner."""
+        return self.font.text_length(text, fontsize=fontsize)
 
     def baseline_offset(self, box_height: float) -> float:
         """Distance from the top of a line box down to the text baseline."""
@@ -119,8 +121,14 @@ def insert_line_text(
     alignment: Alignment,
     font: FontHandle,
     settings: Settings,
-) -> str:
-    """Insert one line's text. Returns the strategy used: ``"A"`` or ``"B"``."""
+) -> float:
+    """Insert one line's text. Returns the alignment confidence (0.0-1.0).
+
+    Every stack is drawn over the span the aligner gave it. There is no longer
+    a separate whole-line fallback: a stack the aligner could not match exactly
+    is interpolated between its neighbours, which keeps it inside the right
+    word instead of pushing the entire line onto a uniform stretch.
+    """
     font.register(page)
 
     top = settings.px_to_pt(line.start_row)
@@ -128,19 +136,23 @@ def insert_line_text(
     box_height = bottom - top
     baseline_y = top + font.baseline_offset(box_height)
 
-    if alignment.matched and alignment.positions:
-        for cluster, start_x, end_x in alignment.positions:
-            x0 = settings.px_to_pt(line.left_pos + start_x)
-            x1 = settings.px_to_pt(line.left_pos + end_x)
-            origin = fitz.Point(x0, baseline_y)
-            _insert_stretched(page, cluster, origin, x1 - x0, box_height, font)
-        return "A"
+    if not alignment.placements:
+        # Nothing could be located at all (no ink, or no transcription); fall
+        # back to spreading the text across the line's box so that it is at
+        # least searchable.
+        x0 = settings.px_to_pt(line.left_pos)
+        x1 = settings.px_to_pt(line.right_pos + settings.crop_right_padding)
+        origin = fitz.Point(x0, baseline_y)
+        _insert_stretched(page, text, origin, x1 - x0, box_height, font)
+        return 0.0
 
-    x0 = settings.px_to_pt(line.left_pos)
-    x1 = settings.px_to_pt(line.right_pos + 20)
-    origin = fitz.Point(x0, baseline_y)
-    _insert_stretched(page, text, origin, x1 - x0, box_height, font)
-    return "B"
+    for placement in alignment.placements:
+        x0 = settings.px_to_pt(line.left_pos + placement.start_x)
+        x1 = settings.px_to_pt(line.left_pos + placement.end_x)
+        origin = fitz.Point(x0, baseline_y)
+        _insert_stretched(page, placement.cluster, origin, x1 - x0, box_height, font)
+
+    return alignment.confidence
 
 
 # ---------------------------------------------------------------------------

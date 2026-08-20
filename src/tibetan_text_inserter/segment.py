@@ -1,45 +1,25 @@
-"""Pass 3a: deskew a line image, find its ink segments, align the transcription.
+"""Pass 3a: deskew a line image and find the ink segments along its headline.
 
-Every Tibetan stack hangs from a horizontal headline.  Sampling a thin strip
-along the densest row of a line image therefore cuts through every stack, and
-the resulting runs of ink correspond (mostly) one-to-one with the visual units
-the transcription describes.  :mod:`tibetan_text_inserter.tibetan` predicts how
-many runs each unit should produce; if prediction and observation agree, every
-stack can be given its own x-position.
+Every Tibetan stack hangs from a horizontal headline, so a thin strip sampled
+along the densest row of a line image cuts through every stack in it, and the
+runs of ink in that strip correspond -- mostly -- to the visual units the
+transcription describes.
+
+Matching those runs to the transcription lives in
+:mod:`tibetan_text_inserter.align`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable
 
 import cv2
 import numpy as np
 
+from tibetan_text_inserter.align import Alignment, align_text
 from tibetan_text_inserter.config import Settings
-from tibetan_text_inserter.tibetan import get_expected_peaks, group_tibetan_characters
 
 Segment = tuple[int, int]
-
-
-@dataclass
-class Alignment:
-    """Outcome of matching a transcription against a line's ink."""
-
-    matched: bool
-    #: ``(cluster, start_x, end_x)`` in line-image pixel coordinates.
-    positions: list[tuple[str, int, int]]
-    clusters: list[str]
-    segments: list[Segment]
-    headline_row: int
-    expected_peaks: int
-
-    @property
-    def observed_peaks(self) -> int:
-        return len(self.segments)
-
-    def summary(self) -> str:
-        return f"Expected: {self.expected_peaks} peaks | Detected: {self.observed_peaks} segments"
 
 
 def binarize(image: np.ndarray) -> np.ndarray:
@@ -145,66 +125,19 @@ def find_ink_segments(
     return [(int(start), int(end - 1)) for start, end in edges]
 
 
-def evaluate_alignment(
-    text: str,
-    segments: Sequence[Segment],
-    headline_row: int = 0,
-) -> Alignment:
-    """Walk the transcription's stacks across the observed ink segments.
-
-    Alignment succeeds only when the stacks consume every segment exactly:
-    running out of segments early, or having segments left over, both mean the
-    transcription and the image disagree about this line.
-    """
-    clusters = group_tibetan_characters(text)
-    expected = sum(get_expected_peaks(c) for c in clusters)
-
-    positions: list[tuple[str, int, int]] = []
-    index = 0
-    matched = True
-
-    for cluster in clusters:
-        peaks = get_expected_peaks(cluster)
-        if index + peaks > len(segments):
-            matched = False
-            break
-        assigned = segments[index : index + peaks]
-        index += peaks
-        positions.append((cluster, assigned[0][0], assigned[-1][1]))
-
-    if index != len(segments):
-        matched = False
-
-    return Alignment(
-        matched=matched,
-        positions=positions,
-        clusters=clusters,
-        segments=list(segments),
-        headline_row=headline_row,
-        expected_peaks=expected,
-    )
-
-
 def analyse_line(
     image: np.ndarray | None,
     text: str,
     settings: Settings,
+    measure_width: Callable[[str], float] | None = None,
 ) -> Alignment:
-    """Full analysis of one line image against its transcription.
+    """Deskew a line image, find its ink segments, and align *text* to them.
 
-    A missing image yields an unmatched alignment rather than an exception, so
-    a single unreadable crop cannot abort a multi-hundred-page run.
+    A missing image yields an empty alignment rather than an exception, so a
+    single unreadable crop cannot abort a multi-hundred-page run.
     """
     if image is None or image.size == 0:
-        clusters = group_tibetan_characters(text)
-        return Alignment(
-            matched=False,
-            positions=[],
-            clusters=clusters,
-            segments=[],
-            headline_row=0,
-            expected_peaks=sum(get_expected_peaks(c) for c in clusters),
-        )
+        return align_text(text, [], measure_width)
 
     thresh = binarize(image)
     angle = get_best_rotation_angle(
@@ -218,4 +151,4 @@ def analyse_line(
 
     headline_row = find_headline_row(thresh)
     segments = find_ink_segments(thresh, headline_row, settings.headline_window_half)
-    return evaluate_alignment(text, segments, headline_row)
+    return align_text(text, segments, measure_width, headline_row)
